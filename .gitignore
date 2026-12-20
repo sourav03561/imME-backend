@@ -1,0 +1,37 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+.aws/
+.npmrc
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Node dependencies and package caches
+node_modules/
+.npm/
+.pnpm-store/
+
+# TypeScript output and test artifacts
+dist/
+build/
+*.tsbuildinfo
+.cache/
+coverage/
+.nyc_output/
+
+# Runtime files and local data
+*.log
+*.pid
+tmp/
+uploads/
+*.sqlite*
+*.dump
+
+# Editors and macOS
+.DS_Store
+.idea/
+.vscode/
+*.swp
