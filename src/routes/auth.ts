@@ -5,10 +5,13 @@ import { FastifyInstance } from 'fastify';
 import {
   EMOTION_KEYS,
   EMOTION_META,
+  forgotPasswordSchema,
   loginSchema,
   registerSchema,
   resendVerificationSchema,
+  resetPasswordSchema,
   verifyEmailSchema,
+  verifyResetOtpSchema,
 } from '@imme/shared';
 import { db } from '../db/index.js';
 import {
@@ -25,6 +28,8 @@ import { purgeUserMedia } from '../services/b2Storage.js';
 
 const OTP_TTL_MS = 15 * 60 * 1000;
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
+
+type OtpPurpose = 'verify_email' | 'reset_password';
 
 function hashToken(raw: string): string {
   return crypto.createHash('sha256').update(raw).digest('hex');
@@ -45,7 +50,11 @@ function generateOtp(): string {
 
 type DbExecutor = Pick<typeof db, 'update' | 'insert'>;
 
-async function issueVerificationOtp(executor: DbExecutor, userId: string): Promise<string> {
+async function issueOtp(
+  executor: DbExecutor,
+  userId: string,
+  purpose: OtpPurpose
+): Promise<string> {
   const now = new Date();
   await executor
     .update(emailOtps)
@@ -53,7 +62,7 @@ async function issueVerificationOtp(executor: DbExecutor, userId: string): Promi
     .where(
       and(
         eq(emailOtps.userId, userId),
-        eq(emailOtps.purpose, 'verify_email'),
+        eq(emailOtps.purpose, purpose),
         isNull(emailOtps.consumedAt)
       )
     );
@@ -61,11 +70,52 @@ async function issueVerificationOtp(executor: DbExecutor, userId: string): Promi
   const otp = generateOtp();
   await executor.insert(emailOtps).values({
     userId,
-    purpose: 'verify_email',
+    purpose,
     codeHash: hashToken(otp),
     expiresAt: new Date(now.getTime() + OTP_TTL_MS),
   });
   return otp;
+}
+
+async function verifyActiveOtp(
+  userId: string,
+  purpose: OtpPurpose,
+  rawOtp: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const label = purpose === 'verify_email' ? 'verification' : 'reset';
+  const record = await db.query.emailOtps.findFirst({
+    where: and(
+      eq(emailOtps.userId, userId),
+      eq(emailOtps.purpose, purpose),
+      isNull(emailOtps.consumedAt)
+    ),
+    orderBy: [desc(emailOtps.createdAt)],
+  });
+
+  if (!record) {
+    return { ok: false, error: `No active ${label} code found. Please request a new code.` };
+  }
+
+  if (record.expiresAt <= new Date()) {
+    return { ok: false, error: `Your ${label} code has expired. Please request a new code.` };
+  }
+
+  if (!hashesMatch(record.codeHash, hashToken(rawOtp))) {
+    return { ok: false, error: `Invalid ${label} code.` };
+  }
+
+  return { ok: true };
+}
+
+async function isWithinOtpCooldown(userId: string, purpose: OtpPurpose): Promise<boolean> {
+  const latestOtp = await db.query.emailOtps.findFirst({
+    where: and(eq(emailOtps.userId, userId), eq(emailOtps.purpose, purpose)),
+    orderBy: [desc(emailOtps.createdAt)],
+  });
+
+  return Boolean(
+    latestOtp && Date.now() - latestOtp.createdAt.getTime() < OTP_RESEND_COOLDOWN_MS
+  );
 }
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
@@ -116,7 +166,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         ),
       ]);
 
-      const generatedOtp = await issueVerificationOtp(tx, user.id);
+      const generatedOtp = await issueOtp(tx, user.id, 'verify_email');
       return { created: user, otp: generatedOtp };
     });
 
@@ -149,32 +199,12 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       const user = await db.query.users.findFirst({ where: eq(users.email, email) });
       if (!user) return reply.code(404).send({ error: 'User not found.' });
 
-      const record = await db.query.emailOtps.findFirst({
-        where: and(
-          eq(emailOtps.userId, user.id),
-          eq(emailOtps.purpose, 'verify_email'),
-          isNull(emailOtps.consumedAt)
-        ),
-        orderBy: [desc(emailOtps.createdAt)],
-      });
-
-      if (!record) {
-        return reply
-          .code(400)
-          .send({ error: 'No active verification code found. Please request a new code.' });
+      const check = await verifyActiveOtp(user.id, 'verify_email', body.data.otp);
+      if (!check.ok) {
+        return reply.code(400).send({ error: check.error });
       }
 
       const now = new Date();
-      if (record.expiresAt <= now) {
-        return reply
-          .code(400)
-          .send({ error: 'Verification code has expired. Please request a new code.' });
-      }
-
-      if (!hashesMatch(record.codeHash, hashToken(body.data.otp))) {
-        return reply.code(400).send({ error: 'Invalid verification code.' });
-      }
-
       await db.transaction(async (tx) => {
         await tx
           .update(emailOtps)
@@ -223,21 +253,13 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         return { sent: false, alreadyVerified: true };
       }
 
-      const latestOtp = await db.query.emailOtps.findFirst({
-        where: and(eq(emailOtps.userId, user.id), eq(emailOtps.purpose, 'verify_email')),
-        orderBy: [desc(emailOtps.createdAt)],
-      });
-
-      if (
-        latestOtp &&
-        Date.now() - latestOtp.createdAt.getTime() < OTP_RESEND_COOLDOWN_MS
-      ) {
+      if (await isWithinOtpCooldown(user.id, 'verify_email')) {
         return reply
           .code(429)
           .send({ error: 'Please wait a minute before requesting a new verification code.' });
       }
 
-      const otp = await db.transaction((tx) => issueVerificationOtp(tx, user.id));
+      const otp = await db.transaction((tx) => issueOtp(tx, user.id, 'verify_email'));
       const emailResult = await sendVerificationOtpEmail(email, otp, 'verify_email');
 
       if (!emailResult.sent && !emailResult.stubbed) {
@@ -260,6 +282,152 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       emailVerified: Boolean(user.emailVerifiedAt),
     };
   });
+
+  app.post(
+    '/auth/forgot-password',
+    {
+      config: {
+        rateLimit: {
+          max: 5,
+          timeWindow: '15 minutes',
+        },
+      },
+    },
+    async (req, reply) => {
+      const body = forgotPasswordSchema.safeParse(req.body);
+      if (!body.success) {
+        return reply.code(400).send({ error: 'Please provide a valid email address.' });
+      }
+
+      const email = body.data.email.trim().toLowerCase();
+      const user = await db.query.users.findFirst({ where: eq(users.email, email) });
+
+      // Avoid leaking whether an email is registered
+      if (!user) {
+        return { sent: true, expiresInMinutes: 15 };
+      }
+
+      if (await isWithinOtpCooldown(user.id, 'reset_password')) {
+        return reply
+          .code(429)
+          .send({ error: 'Please wait a minute before requesting a new reset code.' });
+      }
+
+      const otp = await db.transaction((tx) => issueOtp(tx, user.id, 'reset_password'));
+      const emailResult = await sendVerificationOtpEmail(email, otp, 'reset_password');
+
+      if (!emailResult.sent && !emailResult.stubbed) {
+        return reply
+          .code(502)
+          .send({ error: emailResult.error ?? 'Failed to send password reset email.' });
+      }
+
+      return { sent: true, expiresInMinutes: 15 };
+    }
+  );
+
+  app.post(
+    '/auth/verify-reset-otp',
+    {
+      config: {
+        rateLimit: {
+          max: 10,
+          timeWindow: '5 minutes',
+        },
+      },
+    },
+    async (req, reply) => {
+      const body = verifyResetOtpSchema.safeParse(req.body);
+      if (!body.success) {
+        const flattened = body.error.flatten();
+        const message =
+          flattened.fieldErrors.otp?.[0] ??
+          flattened.fieldErrors.email?.[0] ??
+          'Please enter a valid email and 6-digit reset code.';
+        return reply.code(400).send({ error: message });
+      }
+
+      const email = body.data.email.trim().toLowerCase();
+      const user = await db.query.users.findFirst({ where: eq(users.email, email) });
+      if (!user) {
+        return reply.code(400).send({ error: 'Invalid or expired reset code.' });
+      }
+
+      const check = await verifyActiveOtp(user.id, 'reset_password', body.data.otp);
+      if (!check.ok) {
+        return reply.code(400).send({ error: check.error });
+      }
+
+      return { valid: true };
+    }
+  );
+
+  app.post(
+    '/auth/reset-password',
+    {
+      config: {
+        rateLimit: {
+          max: 10,
+          timeWindow: '5 minutes',
+        },
+      },
+    },
+    async (req, reply) => {
+      const body = resetPasswordSchema.safeParse(req.body);
+      if (!body.success) {
+        const flattened = body.error.flatten();
+        const message =
+          flattened.fieldErrors.newPassword?.[0] ??
+          flattened.fieldErrors.otp?.[0] ??
+          flattened.fieldErrors.email?.[0] ??
+          'Please provide a valid email, 6-digit reset code, and new password.';
+        return reply.code(400).send({ error: message });
+      }
+
+      const email = body.data.email.trim().toLowerCase();
+      const user = await db.query.users.findFirst({ where: eq(users.email, email) });
+      if (!user) {
+        return reply.code(400).send({ error: 'Invalid or expired reset code.' });
+      }
+
+      const check = await verifyActiveOtp(user.id, 'reset_password', body.data.otp);
+      if (!check.ok) {
+        return reply.code(400).send({ error: check.error });
+      }
+
+      const passwordHash = await argon2.hash(body.data.newPassword, { type: argon2.argon2id });
+      const now = new Date();
+
+      await db.transaction(async (tx) => {
+        await tx
+          .update(emailOtps)
+          .set({ consumedAt: now })
+          .where(
+            and(
+              eq(emailOtps.userId, user.id),
+              eq(emailOtps.purpose, 'reset_password'),
+              isNull(emailOtps.consumedAt)
+            )
+          );
+
+        await tx
+          .update(users)
+          .set({
+            passwordHash,
+            emailVerifiedAt: user.emailVerifiedAt ?? now,
+            updatedAt: now,
+          })
+          .where(eq(users.id, user.id));
+
+        await tx
+          .update(refreshTokens)
+          .set({ revokedAt: now })
+          .where(and(eq(refreshTokens.userId, user.id), isNull(refreshTokens.revokedAt)));
+      });
+
+      return { reset: true };
+    }
+  );
 
   app.post('/auth/login', async (req, reply) => {
     const parsed = loginSchema.safeParse(req.body);

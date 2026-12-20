@@ -218,6 +218,27 @@ export const resendVerificationSchema = z.object({
   email: z.string().trim().email(),
 });
 
+export const forgotPasswordSchema = z.object({
+  email: z.string().trim().email(),
+});
+
+export const verifyResetOtpSchema = z.object({
+  email: z.string().trim().email(),
+  otp: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, 'Please enter all 6 digits of your reset code.'),
+});
+
+export const resetPasswordSchema = z.object({
+  email: z.string().trim().email(),
+  otp: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, 'Please enter all 6 digits of your reset code.'),
+  newPassword: z.string().min(8).max(128),
+});
+
 export const syncActivitiesSchema = z.object({
   activities: z.array(activityRecordSchema).max(200),
   deletedIds: z.array(z.string().min(1)).max(200).default([]),

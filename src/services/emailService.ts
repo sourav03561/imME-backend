@@ -31,11 +31,16 @@ export async function sendVerificationOtpEmail(
       ? `Your imME verification code is: ${otpCode}. It expires in 15 minutes.`
       : `Your imME password reset code is: ${otpCode}. It expires in 15 minutes.`;
 
+  const htmlPrompt =
+    purpose === 'verify_email'
+      ? 'Enter this 6-digit verification code in imME:'
+      : 'Enter this 6-digit password reset code in imME:';
+
   const bodyHtml = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; color: #111827;">
       <h2 style="margin: 0 0 12px; font-size: 20px;">${heading}</h2>
       <p style="margin: 0 0 16px; font-size: 14px; color: #4b5563;">
-        Enter this 6-digit verification code in imME:
+        ${htmlPrompt}
       </p>
       <div style="font-size: 32px; font-weight: 700; letter-spacing: 8px; padding: 16px; text-align: center; background: #f3f4f6; border-radius: 12px; color: #111827;">
         ${otpCode}
