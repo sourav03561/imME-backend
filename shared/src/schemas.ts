@@ -195,15 +195,27 @@ export const activityRecordSchema = z
   });
 
 export const registerSchema = z.object({
-  email: z.string().email(),
+  email: z.string().trim().email(),
   password: z.string().min(8).max(128),
   language: languageSchema.optional(),
   theme: themeSchema.optional(),
 });
 
 export const loginSchema = z.object({
-  email: z.string().email(),
+  email: z.string().trim().email(),
   password: z.string().min(1).max(128),
+});
+
+export const verifyEmailSchema = z.object({
+  email: z.string().trim().email(),
+  otp: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, 'Please enter all 6 digits of your verification code.'),
+});
+
+export const resendVerificationSchema = z.object({
+  email: z.string().trim().email(),
 });
 
 export const syncActivitiesSchema = z.object({
