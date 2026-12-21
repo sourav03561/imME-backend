@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { z } from 'zod';
 
 const envSchema = z.object({
+  RENDER_EXTERNAL_URL: z.string().url().optional(),
   PORT: z.coerce.number().default(3001),
   NODE_ENV: z.enum(['development', 'staging', 'production']).default('development'),
   JWT_SECRET: z.string().min(16).default('dev-only-change-before-production-secret'),

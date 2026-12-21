@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   DeleteObjectsCommand,
   GetObjectCommand,
@@ -24,18 +25,39 @@ const s3Client =
           secretAccessKey,
         },
         forcePathStyle: true,
+        // A presigned PUT has no body yet. Don't sign an empty-body CRC32.
+        requestChecksumCalculation: 'WHEN_REQUIRED',
       })
     : null;
 
-export async function createPresignedUploadUrl(
+const extensions = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+
+export function newMediaKey(
   userId: string,
   kind: 'avatar' | 'facebank',
-  contentType = 'image/webp'
-): Promise<{ uploadUrl: string; objectKey: string }> {
-  if (!s3Client) {
-    throw new Error('S3-compatible object storage credentials are not configured.');
-  }
-  const objectKey = `users/${userId}/${kind}/${Date.now()}.webp`;
+  type: keyof typeof extensions
+) {
+  return `users/${userId}/${kind}/${randomUUID()}.${extensions[type]}`;
+}
+
+export function storageConfigured() {
+  return s3Client !== null;
+}
+
+export async function storeImage(objectKey: string, contentType: string, body: Buffer) {
+  if (!s3Client) throw new Error('Storage unavailable');
+  await s3Client.send(
+    new PutObjectCommand({
+      Bucket: bucket,
+      Key: objectKey,
+      ContentType: contentType,
+      Body: body,
+    })
+  );
+}
+
+export async function createPresignedUploadUrl(objectKey: string, contentType: string) {
+  if (!s3Client) throw new Error('Storage unavailable');
   const cmd = new PutObjectCommand({
     Bucket: bucket,
     Key: objectKey,
