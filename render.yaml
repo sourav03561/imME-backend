@@ -18,15 +18,15 @@ services:
         sync: false
       - key: JWT_SECRET
         generateValue: true
-      - key: B2_ENDPOINT
+      - key: AWS_ENDPOINT_URL_S3
         sync: false
-      - key: B2_REGION
+      - key: AWS_REGION
         sync: false
-      - key: B2_BUCKET
+      - key: AWS_ACCESS_KEY_ID
         sync: false
-      - key: B2_KEY_ID
+      - key: AWS_SECRET_ACCESS_KEY
         sync: false
-      - key: B2_APP_KEY
+      - key: S3_BUCKET
         sync: false
       - key: RESEND_API_KEY
         sync: false

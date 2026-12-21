@@ -24,7 +24,7 @@ import {
   users,
 } from '../db/schema.js';
 import { sendVerificationOtpEmail } from '../services/emailService.js';
-import { purgeUserMedia } from '../services/b2Storage.js';
+import { purgeUserMedia } from '../services/objectStorage.js';
 
 const OTP_TTL_MS = 15 * 60 * 1000;
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000;

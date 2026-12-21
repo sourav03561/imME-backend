@@ -42,7 +42,7 @@ export type FaceSourceType = 'emoji' | 'illustrated' | 'photo';
 export interface FaceBankEntry {
   emotion: EmotionKey;
   faceType: FaceSourceType;
-  faceValue: string; // emoji char, illustrated preset id, or Backblaze B2 object key
+  faceValue: string; // emoji char, illustrated preset id, or Neon Object Storage key
   initialRating: number | null;
   confirmed: boolean;
 }

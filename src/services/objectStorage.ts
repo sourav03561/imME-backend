@@ -9,11 +9,11 @@ import {
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { env } from '../env.js';
 
-const endpoint = env.AWS_ENDPOINT_URL_S3 || env.B2_ENDPOINT;
-const region = env.AWS_ENDPOINT_URL_S3 ? env.AWS_REGION : env.B2_REGION;
-const accessKeyId = env.AWS_ACCESS_KEY_ID || env.B2_KEY_ID;
-const secretAccessKey = env.AWS_SECRET_ACCESS_KEY || env.B2_APP_KEY;
-const bucket = env.AWS_ENDPOINT_URL_S3 ? env.S3_BUCKET : env.B2_BUCKET;
+const endpoint = env.AWS_ENDPOINT_URL_S3;
+const region = env.AWS_REGION;
+const accessKeyId = env.AWS_ACCESS_KEY_ID;
+const secretAccessKey = env.AWS_SECRET_ACCESS_KEY;
+const bucket = env.S3_BUCKET;
 
 const s3Client =
   endpoint && accessKeyId && secretAccessKey
@@ -69,7 +69,7 @@ export async function createPresignedUploadUrl(objectKey: string, contentType: s
 
 export async function createPresignedViewUrl(objectKey: string): Promise<string> {
   if (!s3Client) {
-    throw new Error('S3-compatible object storage credentials are not configured.');
+    throw new Error('Neon Object Storage credentials are not configured.');
   }
   const cmd = new GetObjectCommand({
     Bucket: bucket,
@@ -80,23 +80,28 @@ export async function createPresignedViewUrl(objectKey: string): Promise<string>
 
 export async function purgeUserMedia(userId: string): Promise<void> {
   if (!s3Client) return;
-  const listed = await s3Client.send(
-    new ListObjectsV2Command({
-      Bucket: bucket,
-      Prefix: `users/${userId}/`,
-    })
-  );
-  const objects = (listed.Contents ?? [])
-    .map((item) => item.Key)
-    .filter((key): key is string => Boolean(key))
-    .map((Key) => ({ Key }));
-
-  if (objects.length > 0) {
-    await s3Client.send(
-      new DeleteObjectsCommand({
+  let continuationToken: string | undefined;
+  do {
+    const listed = await s3Client.send(
+      new ListObjectsV2Command({
         Bucket: bucket,
-        Delete: { Objects: objects },
+        Prefix: `users/${userId}/`,
+        ContinuationToken: continuationToken,
       })
     );
-  }
+    const objects = (listed.Contents ?? [])
+      .map((item) => item.Key)
+      .filter((key): key is string => Boolean(key))
+      .map((Key) => ({ Key }));
+
+    if (objects.length > 0) {
+      await s3Client.send(
+        new DeleteObjectsCommand({
+          Bucket: bucket,
+          Delete: { Objects: objects },
+        })
+      );
+    }
+    continuationToken = listed.IsTruncated ? listed.NextContinuationToken : undefined;
+  } while (continuationToken);
 }

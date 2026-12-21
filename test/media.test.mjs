@@ -15,7 +15,7 @@ Object.assign(process.env, {
 });
 const { mediaRoutes } = await import('../dist/routes/media.js');
 const { pool } = await import('../dist/db/index.js');
-const { createPresignedUploadUrl, newMediaKey } = await import('../dist/services/b2Storage.js');
+const { createPresignedUploadUrl, newMediaKey } = await import('../dist/services/objectStorage.js');
 
 test('direct PUT has the correct extension and no empty file checksum', async () => {
   for (const [type, ext] of [

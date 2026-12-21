@@ -11,7 +11,7 @@ import {
   newMediaKey,
   storageConfigured,
   storeImage,
-} from '../services/b2Storage.js';
+} from '../services/objectStorage.js';
 
 const uploadSchema = z.object({
   kind: z.enum(['avatar', 'facebank']),
