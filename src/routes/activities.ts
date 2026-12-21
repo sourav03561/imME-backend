@@ -1,7 +1,8 @@
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
+  activityRecordSchema,
   computeAnalytics,
   interpretActivityDescription,
   languageSchema,
@@ -12,6 +13,50 @@ import { db } from '../db/index.js';
 import { activities, activityPeople } from '../db/schema.js';
 
 export async function activitiesRoutes(app: FastifyInstance): Promise<void> {
+  app.get('/activities', { preHandler: [app.authenticate] }, async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const rows = await db
+      .select({ activity: activities, person: activityPeople })
+      .from(activities)
+      .leftJoin(activityPeople, eq(activityPeople.activityId, activities.id))
+      .where(and(eq(activities.userId, req.user.sub), isNull(activities.deletedAt)))
+      .orderBy(desc(activities.startAt), desc(activities.id), activityPeople.id);
+
+    type Row = (typeof rows)[number];
+    const groups = new Map<string, { activity: Row['activity']; people: unknown[] }>();
+    for (const { activity, person } of rows) {
+      let group = groups.get(activity.id);
+      if (!group) {
+        group = { activity, people: [] };
+        groups.set(activity.id, group);
+      }
+      if (person) {
+        group.people.push({
+          id: person.id,
+          name: person.nameOrIdentifier,
+          relationship: person.relationship,
+          notes: person.notes,
+        });
+      }
+    }
+
+    return {
+      activities: Array.from(groups.values(), ({ activity, people }) =>
+        activityRecordSchema.parse({
+          ...activity,
+          name: activity.name ?? undefined,
+          clarification: activity.clarification ?? undefined,
+          aiSuggestedZone: activity.aiSuggestedZone ?? undefined,
+          aiExplanation: activity.aiExplanation ?? undefined,
+          contributions: { i: activity.weighingI, m: activity.weighingM },
+          createdAt: activity.createdAt.toISOString(),
+          updatedAt: activity.updatedAt.toISOString(),
+          people,
+        })
+      ),
+    };
+  });
+
   app.post('/activities/interpret', { preHandler: [app.authenticate] }, async (req, reply) => {
     const body = z
       .object({
