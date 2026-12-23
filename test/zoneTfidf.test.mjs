@@ -46,6 +46,22 @@ test('weak evidence defers to existing rules and clarification', () => {
   assert.equal(sleep.extractedFollowingDay, true);
 });
 
+test('volunteering forms select Zone 8 before event clarification or TF-IDF', () => {
+  for (const text of [
+    'I volunteered at a food drive',
+    'I VOLUNTEERED at a community event.',
+    'I volunteer at a shelter',
+    'She volunteers every week',
+    'I am volunteering at a workshop',
+  ]) {
+    const result = interpret(text);
+    assert.equal(result.suggestedZone, 8, text);
+    assert.equal(result.needsClarification, false, text);
+    assert.equal(result.suggestedTimeCategory, 'Work', text);
+  }
+  assert.equal(interpret('I studied volunteerism').suggestedZone, 2);
+});
+
 test('interpret endpoint uses the shared classifier and localized explanation', async (t) => {
   const app = Fastify();
   t.after(() => app.close());

@@ -158,7 +158,10 @@ export function interpretActivityDescription(
   }
 
   const mentionsEvent = hasKeyword(text, 'community event|event|gathering|workshop|événement|rassemblement|atelier|evento|reunión|taller');
-  const explicitVolunteer = hasKeyword(text, 'volunteer|volunteering|helped organize|mentor|bénévole|bénévolat|voluntario|voluntariado');
+  const explicitVolunteer = hasKeyword(
+    text,
+    'volunteer(?:s|ed|ing)?|helped organize|mentor|bénévole|bénévolat|voluntario|voluntariado'
+  );
   const explicitParticipant = hasKeyword(text, 'as a participant|just attended|spectator|en tant que participant|como participante');
 
   if (mentionsEvent && !explicitVolunteer && hasKeyword(text, 'organized|organised|organizing|organising|organizer|organisateur|organisé|organizador|organicé')) {
