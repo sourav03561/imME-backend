@@ -14,6 +14,7 @@ import {
   verifyEmailSchema,
   verifyResetOtpSchema,
 } from '@imme/shared';
+import { env } from '../env.js';
 import { db } from '../db/index.js';
 import {
   disabilityProfiles,
@@ -45,44 +46,111 @@ function hashesMatch(expectedHex: string, actualHex: string): boolean {
   return crypto.timingSafeEqual(expectedBuf, actualBuf);
 }
 
-function generateOtp(): string {
-  return String(crypto.randomInt(100000, 1000000));
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+function otpDigest(userId: string, purpose: OtpPurpose, otp: string) {
+  return crypto
+    .createHmac('sha256', env.JWT_SECRET)
+    .update(`otp:${userId}:${purpose}:${otp}`)
+    .digest('hex');
 }
 
-type DbExecutor = Pick<typeof db, 'update' | 'insert'>;
+async function lockAccount(tx: Tx, userId: string) {
+  const [account] = await tx
+    .select({ verified: users.emailVerifiedAt })
+    .from(users)
+    .where(eq(users.id, userId))
+    .for('update');
+  return account;
+}
 
-async function issueOtp(
-  executor: DbExecutor,
+function latestAttempt(tx: Tx, userId: string, purpose: OtpPurpose) {
+  return tx.query.emailOtps.findFirst({
+    where: and(eq(emailOtps.userId, userId), eq(emailOtps.purpose, purpose)),
+    orderBy: [desc(emailOtps.createdAt)],
+  });
+}
+
+// Reserve the cooldown under a row lock. Keep the replacement inactive until
+// Resend accepts it, without holding a database connection during the HTTP call.
+async function deliverOtp(
+  app: FastifyInstance,
   userId: string,
+  email: string,
   purpose: OtpPurpose
-): Promise<string> {
-  const now = new Date();
-  await executor
+) {
+  const attempt = await db.transaction(async (tx) => {
+    const account = await lockAccount(tx, userId);
+    if (!account || (purpose === 'verify_email' && account.verified))
+      return { status: 'unavailable' } as const;
+    const latest = await latestAttempt(tx, userId, purpose);
+    const now = new Date();
+    const wait = (latest?.createdAt.getTime() ?? 0) + OTP_RESEND_COOLDOWN_MS - now.getTime();
+    if (wait > 0) return { status: 'cooldown', seconds: Math.ceil(wait / 1000) } as const;
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const [row] = await tx
+      .insert(emailOtps)
+      .values({
+        userId,
+        purpose,
+        codeHash: 'v2:' + otpDigest(userId, purpose, otp),
+        createdAt: now,
+        consumedAt: now,
+        expiresAt: new Date(now.getTime() + OTP_TTL_MS),
+      })
+      .returning({ id: emailOtps.id });
+    return { status: 'reserved', id: row.id, otp } as const;
+  });
+  if (attempt.status !== 'reserved') return attempt;
+  const result = await sendVerificationOtpEmail(email, attempt.otp, purpose);
+  if (!result.sent) {
+    app.log.warn({ purpose, reason: result.reason }, 'OTP delivery failed');
+    return { status: 'failed' } as const;
+  }
+  return db.transaction(async (tx) => {
+    const account = await lockAccount(tx, userId);
+    if (!account || (purpose === 'verify_email' && account.verified))
+      return { status: 'unavailable' } as const;
+    const latest = await latestAttempt(tx, userId, purpose);
+    if (latest?.id !== attempt.id || latest.expiresAt <= new Date())
+      return { status: 'failed' } as const;
+    await tx
+      .update(emailOtps)
+      .set({ consumedAt: new Date() })
+      .where(
+        and(
+          eq(emailOtps.userId, userId),
+          eq(emailOtps.purpose, purpose),
+          isNull(emailOtps.consumedAt)
+        )
+      );
+    await tx.update(emailOtps).set({ consumedAt: null }).where(eq(emailOtps.id, attempt.id));
+    return { status: 'sent' } as const;
+  });
+}
+
+async function consumeOtp(tx: Tx, userId: string, id: string) {
+  if (!(await lockAccount(tx, userId))) return false;
+  const rows = await tx
     .update(emailOtps)
-    .set({ consumedAt: now })
+    .set({ consumedAt: new Date() })
     .where(
       and(
+        eq(emailOtps.id, id),
         eq(emailOtps.userId, userId),
-        eq(emailOtps.purpose, purpose),
-        isNull(emailOtps.consumedAt)
+        isNull(emailOtps.consumedAt),
+        gt(emailOtps.expiresAt, sql`clock_timestamp()`)
       )
-    );
-
-  const otp = generateOtp();
-  await executor.insert(emailOtps).values({
-    userId,
-    purpose,
-    codeHash: hashToken(otp),
-    expiresAt: new Date(now.getTime() + OTP_TTL_MS),
-  });
-  return otp;
+    )
+    .returning({ id: emailOtps.id });
+  return rows.length === 1;
 }
 
 async function verifyActiveOtp(
   userId: string,
   purpose: OtpPurpose,
   rawOtp: string
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
   const label = purpose === 'verify_email' ? 'verification' : 'reset';
   const record = await db.query.emailOtps.findFirst({
     where: and(
@@ -101,22 +169,15 @@ async function verifyActiveOtp(
     return { ok: false, error: `Your ${label} code has expired. Please request a new code.` };
   }
 
-  if (!hashesMatch(record.codeHash, hashToken(rawOtp))) {
+  // Honor unexpired pre-deployment codes for the rest of their 15-minute lifetime.
+  const valid = record.codeHash.startsWith('v2:')
+    ? hashesMatch(record.codeHash.slice(3), otpDigest(userId, purpose, rawOtp))
+    : hashesMatch(record.codeHash, hashToken(rawOtp));
+  if (!valid) {
     return { ok: false, error: `Invalid ${label} code.` };
   }
 
-  return { ok: true };
-}
-
-async function isWithinOtpCooldown(userId: string, purpose: OtpPurpose): Promise<boolean> {
-  const latestOtp = await db.query.emailOtps.findFirst({
-    where: and(eq(emailOtps.userId, userId), eq(emailOtps.purpose, purpose)),
-    orderBy: [desc(emailOtps.createdAt)],
-  });
-
-  return Boolean(
-    latestOtp && Date.now() - latestOtp.createdAt.getTime() < OTP_RESEND_COOLDOWN_MS
-  );
+  return { ok: true, id: record.id };
 }
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
@@ -129,13 +190,23 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     const email = parsed.data.email.trim().toLowerCase();
     const existing = await db.query.users.findFirst({ where: eq(users.email, email) });
     if (existing) {
-      return reply.code(409).send({ error: 'Account already exists.' });
+      return reply
+        .code(409)
+        .send({
+          error: 'Account already exists.',
+          ...(!existing.emailVerifiedAt ? { canResendVerification: true } : {}),
+        });
     }
 
     const passwordHash = await argon2.hash(parsed.data.password, { type: argon2.argon2id });
 
-    const { created, otp } = await db.transaction(async (tx) => {
-      const [user] = await tx.insert(users).values({ email, passwordHash }).returning();
+    const created = await db.transaction(async (tx) => {
+      const [user] = await tx
+        .insert(users)
+        .values({ email, passwordHash })
+        .onConflictDoNothing({ target: users.email })
+        .returning();
+      if (!user) return null;
 
       await Promise.all([
         tx.insert(userProfiles).values({
@@ -167,12 +238,29 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         ),
       ]);
 
-      const generatedOtp = await issueOtp(tx, user.id, 'verify_email');
-      return { created: user, otp: generatedOtp };
+      return user;
     });
-
-    const emailResult = await sendVerificationOtpEmail(email, otp, 'verify_email');
-    return reply.code(201).send({ userId: created.id, verificationSent: emailResult.sent });
+    if (!created) return reply.code(409).send({ error: 'Account already exists.' });
+    // Account creation has committed. A delivery failure must not prompt a second signup.
+    const result = await deliverOtp(app, created.id, email, 'verify_email').catch(() => {
+      app.log.error({ purpose: 'verify_email' }, 'OTP persistence failed');
+      return { status: 'failed' } as const;
+    });
+    const verificationSent = result.status === 'sent';
+    return reply
+      .code(201)
+      .send({
+        userId: created.id,
+        verificationSent,
+        ...(!verificationSent
+          ? {
+              message:
+                'Account created. Verification email could not be sent. Request a new code after one minute.',
+              canResendVerification: true,
+              retryAfterSeconds: 60,
+            }
+          : {}),
+      });
   });
 
   app.post(
@@ -206,17 +294,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const now = new Date();
-      await db.transaction(async (tx) => {
-        await tx
-          .update(emailOtps)
-          .set({ consumedAt: now })
-          .where(
-            and(
-              eq(emailOtps.userId, user.id),
-              eq(emailOtps.purpose, 'verify_email'),
-              isNull(emailOtps.consumedAt)
-            )
-          );
+      const consumed = await db.transaction(async (tx) => {
+        if (!(await consumeOtp(tx, user.id, check.id))) return false;
         await tx
           .update(users)
           .set({
@@ -224,8 +303,9 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
             updatedAt: now,
           })
           .where(eq(users.id, user.id));
+        return true;
       });
-
+      if (!consumed) return reply.code(400).send({ error: 'Code expired or already used.' });
       return { verified: true };
     }
   );
@@ -254,22 +334,23 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         return { sent: false, alreadyVerified: true };
       }
 
-      if (await isWithinOtpCooldown(user.id, 'verify_email')) {
-        return reply
-          .code(429)
-          .send({ error: 'Please wait a minute before requesting a new verification code.' });
+      const result = await deliverOtp(app, user.id, email, 'verify_email');
+      if (result.status === 'cooldown') {
+        return reply.header('Retry-After', result.seconds).code(429).send({
+          error: 'Please wait before requesting a new code.',
+          retryAfterSeconds: result.seconds,
+        });
       }
-
-      const otp = await db.transaction((tx) => issueOtp(tx, user.id, 'verify_email'));
-      const emailResult = await sendVerificationOtpEmail(email, otp, 'verify_email');
-
-      if (!emailResult.sent && !emailResult.stubbed) {
+      if (result.status === 'unavailable') return { sent: false, alreadyVerified: true };
+      if (result.status !== 'sent') {
         return reply
           .code(502)
-          .send({ error: emailResult.error ?? 'Failed to send verification email.' });
+          .send({
+            error: 'Unable to send the email. Please try again in one minute.',
+            retryAfterSeconds: 60,
+          });
       }
-
-      return { sent: emailResult.sent, expiresInMinutes: 15 };
+      return { sent: true, expiresInMinutes: 15 };
     }
   );
 
@@ -308,21 +389,22 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         return { sent: true, expiresInMinutes: 15 };
       }
 
-      if (await isWithinOtpCooldown(user.id, 'reset_password')) {
-        return reply
-          .code(429)
-          .send({ error: 'Please wait a minute before requesting a new reset code.' });
+      const result = await deliverOtp(app, user.id, email, 'reset_password');
+      if (result.status === 'cooldown') {
+        return reply.header('Retry-After', result.seconds).code(429).send({
+          error: 'Please wait before requesting a new code.',
+          retryAfterSeconds: result.seconds,
+        });
       }
-
-      const otp = await db.transaction((tx) => issueOtp(tx, user.id, 'reset_password'));
-      const emailResult = await sendVerificationOtpEmail(email, otp, 'reset_password');
-
-      if (!emailResult.sent && !emailResult.stubbed) {
+      if (result.status === 'unavailable') return { sent: true, expiresInMinutes: 15 };
+      if (result.status !== 'sent') {
         return reply
           .code(502)
-          .send({ error: emailResult.error ?? 'Failed to send password reset email.' });
+          .send({
+            error: 'Unable to send the email. Please try again in one minute.',
+            retryAfterSeconds: 60,
+          });
       }
-
       return { sent: true, expiresInMinutes: 15 };
     }
   );
@@ -399,23 +481,12 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       const passwordHash = await argon2.hash(body.data.newPassword, { type: argon2.argon2id });
       const now = new Date();
 
-      await db.transaction(async (tx) => {
-        await tx
-          .update(emailOtps)
-          .set({ consumedAt: now })
-          .where(
-            and(
-              eq(emailOtps.userId, user.id),
-              eq(emailOtps.purpose, 'reset_password'),
-              isNull(emailOtps.consumedAt)
-            )
-          );
-
+      const consumed = await db.transaction(async (tx) => {
+        if (!(await consumeOtp(tx, user.id, check.id))) return false;
         await tx
           .update(users)
           .set({
             passwordHash,
-            emailVerifiedAt: user.emailVerifiedAt ?? now,
             updatedAt: now,
           })
           .where(eq(users.id, user.id));
@@ -424,8 +495,9 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
           .update(refreshTokens)
           .set({ revokedAt: now })
           .where(and(eq(refreshTokens.userId, user.id), isNull(refreshTokens.revokedAt)));
+        return true;
       });
-
+      if (!consumed) return reply.code(400).send({ error: 'Code expired or already used.' });
       return { reset: true };
     }
   );
@@ -444,37 +516,49 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
 
   const refreshSchema = z.object({ refreshToken: z.string().regex(/^[a-f0-9]{80}$/) });
 
-  app.post('/auth/refresh', {
-    config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
-  }, async (req, reply) => {
-    reply.header('Cache-Control', 'no-store');
-    const parsed = refreshSchema.safeParse(req.body);
-    if (!parsed.success) return reply.code(400).send({ error: 'Invalid refresh token format.' });
+  app.post(
+    '/auth/refresh',
+    {
+      config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+    },
+    async (req, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      const parsed = refreshSchema.safeParse(req.body);
+      if (!parsed.success) return reply.code(400).send({ error: 'Invalid refresh token format.' });
 
-    const session = await db.transaction(async (tx) => {
-      // Rotate in one conditional update. Concurrent uses cannot both succeed.
-      // Preserve the initial 30-day deadline and password-reset revocation.
-      const next = crypto.randomBytes(40).toString('hex');
-      const [token] = await tx.update(refreshTokens)
-        .set({ tokenHash: hashToken(next) })
-        .where(and(
-          eq(refreshTokens.tokenHash, hashToken(parsed.data.refreshToken)),
-          isNull(refreshTokens.revokedAt),
-          gt(refreshTokens.expiresAt, sql`now()`)
-        ))
-        .returning({ userId: refreshTokens.userId });
-      if (!token) return null;
+      const session = await db.transaction(async (tx) => {
+        // Rotate in one conditional update. Concurrent uses cannot both succeed.
+        // Preserve the initial 30-day deadline and password-reset revocation.
+        const next = crypto.randomBytes(40).toString('hex');
+        const [token] = await tx
+          .update(refreshTokens)
+          .set({ tokenHash: hashToken(next) })
+          .where(
+            and(
+              eq(refreshTokens.tokenHash, hashToken(parsed.data.refreshToken)),
+              isNull(refreshTokens.revokedAt),
+              gt(refreshTokens.expiresAt, sql`now()`)
+            )
+          )
+          .returning({ userId: refreshTokens.userId });
+        if (!token) return null;
 
-      const [user] = await tx.select({
-        id: users.id, email: users.email, emailVerifiedAt: users.emailVerifiedAt,
-      }).from(users).where(eq(users.id, token.userId));
-      if (!user) throw new Error('Missing refresh session owner');
-      return issueSession(user, next);
-    });
+        const [user] = await tx
+          .select({
+            id: users.id,
+            email: users.email,
+            emailVerifiedAt: users.emailVerifiedAt,
+          })
+          .from(users)
+          .where(eq(users.id, token.userId));
+        if (!user) throw new Error('Missing refresh session owner');
+        return issueSession(user, next);
+      });
 
-    if (!session) return reply.code(401).send({ error: 'Invalid or expired refresh token.' });
-    return session;
-  });
+      if (!session) return reply.code(401).send({ error: 'Invalid or expired refresh token.' });
+      return session;
+    }
+  );
 
   app.post('/auth/login', async (req, reply) => {
     const parsed = loginSchema.safeParse(req.body);

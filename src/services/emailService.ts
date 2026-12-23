@@ -1,14 +1,20 @@
+import crypto from 'node:crypto';
 import { Resend } from 'resend';
 import { env } from '../env.js';
 
 const apiKey = env.RESEND_API_KEY?.trim();
 const resend = apiKey ? new Resend(apiKey) : null;
 
-export interface SendOtpEmailResult {
-  sent: boolean;
-  stubbed?: boolean;
-  messageId?: string;
-  error?: string;
+type Failure =
+  'missing_key' | 'test_sender' | 'unverified_domain' | 'credentials' | 'rate_limit' | 'provider';
+type SendOtpEmailResult = { sent: true } | { sent: false; reason: Failure };
+
+function failureReason(message: string): Failure {
+  if (/only send testing emails/i.test(message)) return 'test_sender';
+  if (/domain.*not verified/i.test(message)) return 'unverified_domain';
+  if (/api key|permission/i.test(message)) return 'credentials';
+  if (/rate limit|too many requests|quota/i.test(message)) return 'rate_limit';
+  return 'provider';
 }
 
 export async function sendVerificationOtpEmail(
@@ -17,14 +23,9 @@ export async function sendVerificationOtpEmail(
   purpose: 'verify_email' | 'reset_password'
 ): Promise<SendOtpEmailResult> {
   const subject =
-    purpose === 'verify_email'
-      ? 'Verify your imME account'
-      : 'Reset your imME password';
+    purpose === 'verify_email' ? 'Verify your imME account' : 'Reset your imME password';
 
-  const heading =
-    purpose === 'verify_email'
-      ? 'Verify your email address'
-      : 'Reset your password';
+  const heading = purpose === 'verify_email' ? 'Verify your email address' : 'Reset your password';
 
   const bodyText =
     purpose === 'verify_email'
@@ -51,29 +52,22 @@ export async function sendVerificationOtpEmail(
     </div>
   `.trim();
 
-  if (!resend) {
-    console.info(`[Resend stub] To: ${to} | Subject: ${subject} | Code: ${otpCode}`);
-    return { sent: false, stubbed: true };
-  }
-
+  if (!resend) return { sent: false, reason: 'missing_key' };
   try {
-    const { data, error } = await resend.emails.send({
-      from: env.RESEND_FROM_EMAIL,
-      to,
-      subject,
-      text: bodyText,
-      html: bodyHtml,
-    });
-
-    if (error) {
-      console.error(`[Resend error] To: ${to} | ${error.name}: ${error.message}`);
-      return { sent: false, error: error.message };
-    }
-
-    return { sent: true, messageId: data?.id };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Failed to send email via Resend.';
-    console.error(`[Resend exception] To: ${to} | ${message}`);
-    return { sent: false, error: message };
+    const options = { signal: AbortSignal.timeout(10000), idempotencyKey: crypto.randomUUID() };
+    const { data, error } = await resend.emails.send(
+      {
+        from: env.RESEND_FROM_EMAIL.trim(),
+        to,
+        subject,
+        text: bodyText,
+        html: bodyHtml,
+      },
+      options
+    );
+    if (error || !data?.id) return { sent: false, reason: failureReason(error?.message ?? '') };
+    return { sent: true };
+  } catch {
+    return { sent: false, reason: 'provider' };
   }
 }
