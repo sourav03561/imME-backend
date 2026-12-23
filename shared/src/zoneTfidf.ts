@@ -1,9 +1,40 @@
+import { fold, stem, activityClauses } from './activityText.js';
 import type { DZId } from './types.js';
 
 // Each phrase is one labeled document. Only synthetic examples are indexed.
 type Zone = Extract<DZId, 1 | 2 | 3 | 4 | 8>;
 const examples: Record<Zone, string[]> = {
   1: [
+    'gym workout',
+    'entrenamiento gimnasio',
+    'seance musculation',
+    'run trail',
+    'go jogging',
+    'brisk walk',
+    'take shower',
+    'wash hair',
+    'brush teeth',
+    'cook meal',
+    'make breakfast',
+    'prepare lunch',
+    'eat dinner',
+    'swim pool',
+    'strength training',
+    'gym exercise',
+    'ride bicycle',
+    'stretch muscles',
+    'faire du sport',
+    'faire du velo',
+    'prendre une douche',
+    'faire une promenade',
+    'preparer dejeuner',
+    'salir a correr',
+    'hacer ejercicio',
+    'lavarse dientes',
+    'tomar desayuno',
+    'caminar parque',
+    'nadar piscina',
+
     'running outdoors',
     'jog jogging',
     'walking hiking',
@@ -26,6 +57,50 @@ const examples: Record<Zone, string[]> = {
     'preparar comida',
   ],
   2: [
+    'software deployment',
+    'reunion de trabajo',
+    'corriger bugs',
+    'arreglar errores',
+    'fix software bug',
+    'fix production issue',
+    'debug service',
+    'troubleshoot network',
+    'repair computer',
+    'deploy application',
+    'review code',
+    'write report',
+    'resolve outage',
+    'handle incidents',
+    'monitor queues',
+    'respond alerts',
+    'software development',
+    'office duties',
+    'work shift',
+    'prepare presentation',
+    'attend class',
+    'study mathematics',
+    'pay invoice',
+    'clean apartment',
+    'wash dishes',
+    'do laundry',
+    'apply job',
+    'manage expenses',
+    'work reunion',
+    'travail bureau',
+    'corriger erreur',
+    'reparer serveur',
+    'etudier cours',
+    'preparer examen',
+    'ranger maison',
+    'faire menage',
+    'trabajo oficina',
+    'reparar servidor',
+    'resolver incidencias',
+    'estudiar curso',
+    'limpiar casa',
+    'preparar examen',
+    'pagar alquiler',
+
     'monitored production servers',
     'monitoring production alerts',
     'resolved customer incidents',
@@ -60,6 +135,36 @@ const examples: Record<Zone, string[]> = {
     'pagar facturas',
   ],
   3: [
+    'eat dinner friend',
+    'meet friends',
+    'lunch friend',
+    'dinner company',
+    'social visit',
+    'attend event',
+    'watch concert',
+    'attend festival',
+    'chat family',
+    'date night',
+    'talk sister',
+    'see parents',
+    'play children',
+    'celebrate birthday',
+    'family reunion',
+    'videocall parents',
+    'repas amis',
+    'rencontre amis',
+    'visite famille',
+    'sortir famille',
+    'appeler parents',
+    'assister concert',
+    'reunion familiar',
+    'reunion amigos',
+    'comer amigos',
+    'salir amigos',
+    'visitar familia',
+    'asistir concierto',
+    'hablar padres',
+
     'playing children',
     'friend family partner',
     'dinner friends',
@@ -83,6 +188,35 @@ const examples: Record<Zone, string[]> = {
     'fiesta cumpleaños',
   ],
   4: [
+    'write journal',
+    'keep diary',
+    'read fiction',
+    'listen music',
+    'watch documentary',
+    'watch television',
+    'watch film',
+    'watch video',
+    'listen podcast',
+    'paint portrait',
+    'play piano',
+    'play guitar',
+    'practice photography',
+    'personal reflection',
+    'solo hobby',
+    'practice meditation',
+    'knitting scarf',
+    'read book',
+    'lire livre',
+    'ecouter musique',
+    'regarder film',
+    'ecrire journal',
+    'jouer piano',
+    'leer libro',
+    'escuchar musica',
+    'ver pelicula',
+    'escribir diario',
+    'tocar piano',
+
     'painting sketching',
     'drawing cartoons',
     'playing guitar',
@@ -105,6 +239,45 @@ const examples: Record<Zone, string[]> = {
     'meditación pasatiempos',
   ],
   8: [
+    'donner sang',
+    'donner aliments',
+    'volunteer food drive',
+    'volunteer shelter',
+    'volunteer charity',
+    'community service',
+    'tutor kids',
+    'tutor students',
+    'teach literacy',
+    'distribute blankets',
+    'distribute supplies',
+    'provide meals',
+    'organize donation drive',
+    'organize charity',
+    'organize event',
+    'assist seniors',
+    'help neighbor',
+    'help strangers',
+    'donate clothes',
+    'donate food',
+    'raise funds',
+    'relief efforts',
+    'deliver groceries elderly',
+    'faire benevolat',
+    'benevole association',
+    'aider personnes agees',
+    'enseigner enfants',
+    'collecter dons',
+    'distribuer repas',
+    'donner vetements',
+    'voluntaria refugio',
+    'hacer voluntariado',
+    'ayudar mayores',
+    'ensenar estudiantes',
+    'donar ropa',
+    'distribuir alimentos',
+    'repartir comida',
+    'organizar colecta',
+
     'mentoring students',
     'tutoring children',
     'teaching children',
@@ -134,22 +307,23 @@ const ignore = new Set(
 );
 
 function terms(text: string) {
-  const words = (
-    text
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/\p{M}/gu, '')
-      .match(/\p{L}+/gu) ?? []
-  ).filter((word) => !ignore.has(word));
+  const words = (fold(text).match(/\p{L}+/gu) ?? []).filter((word) => !ignore.has(word)).map(stem);
   return words.concat(words.slice(1).map((word, i) => words[i] + ' ' + word));
 }
 
 // Retain these for phrase matching, but don't classify based on them alone.
 const contextOnly = new Set(
-  'morning outdoors playing personal online production monthly video preparing served hours shift team called visited attended class customer children job time support prepared blood food house new'.split(
-    ' '
-  )
+  'go make take pool meet company do get night drive service software event class office video watch children ride community elderly give supplies see call day write personal time talk prepare morning outdoors play online production monthly serve hours shift team visit attend customer job support blood food house new faire une aller salir hacer fui'
+    .split(' ')
+    .map(stem)
 );
+
+export interface Match {
+  zone: Zone;
+  similarity: number;
+  margin: number;
+  confident: boolean;
+}
 
 type Vector = Map<string, number>;
 
@@ -181,22 +355,41 @@ function buildClassifier() {
     return v;
   }
 
-  const index = documents.map(({ zone, tokens }) => ({ zone, features: vector(tokens) }));
-  return (text: string): Zone | undefined => {
-    const query = vector(terms(text));
-    if (![...query.keys()].some((term) => !contextOnly.has(term))) return undefined;
-    // Cosine similarity of unit vectors. Compare different zones, not two examples of the same one.
+  // Only score documents that share at least one feature with the description.
+  const index = new Map<string, [number, number][]>();
+  documents.forEach(({ tokens }, id) => {
+    for (const [term, weight] of vector(tokens)) {
+      const entries = index.get(term) ?? [];
+      entries.push([id, weight]);
+      index.set(term, entries);
+    }
+  });
+  return (text: string): Match | undefined => {
+    const similarities = new Map<number, number>();
+    const informative = new Set<number>();
+    for (const [term, weight] of vector(terms(text))) {
+      for (const [id, value] of index.get(term) ?? []) {
+        if (!contextOnly.has(term)) informative.add(id);
+        similarities.set(id, (similarities.get(id) ?? 0) + weight * value);
+      }
+    }
     const scores = new Map<Zone, number>();
-    for (const { zone, features } of index) {
-      let score = 0;
-      for (const [term, weight] of features) score += weight * (query.get(term) ?? 0);
-      if (score > (scores.get(zone) ?? 0)) scores.set(zone, score);
+    for (const id of informative) {
+      const zone = documents[id].zone;
+      scores.set(zone, Math.max(scores.get(zone) ?? 0, similarities.get(id)!));
     }
     const [best, runnerUp] = [...scores].sort((a, b) => b[1] - a[1]);
     // Heuristic thresholds, not calibrated probabilities.
-    if (!best || best[1] < 0.32 || best[1] - (runnerUp?.[1] ?? 0) < 0.08) return undefined;
-    return best[0];
+    if (!best) return undefined;
+    const similarity = Math.min(1, best[1]);
+    const margin = similarity - (runnerUp?.[1] ?? 0);
+    return { zone: best[0], similarity, margin, confident: similarity >= 0.32 && margin >= 0.08 };
   };
 }
 
-export const classifyZone = buildClassifier();
+export const rankZone = buildClassifier();
+
+export function classifyZone(text: string): Zone | undefined {
+  const match = rankZone(activityClauses(text).join(' '));
+  return match?.confident ? match.zone : undefined;
+}

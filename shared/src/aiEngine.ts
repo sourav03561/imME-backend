@@ -1,4 +1,5 @@
-import { classifyZone } from './zoneTfidf.js';
+import { activityClauses, fold, actionWords, isObserver } from './activityText.js';
+import { rankZone } from './zoneTfidf.js';
 import { DZId, LanguageOption } from './types.js';
 
 export interface AiInterpretationResult {
@@ -45,7 +46,6 @@ const AI_COPY: Record<
     zone3: string;
     zone1: string;
     zone4: string;
-    fallback: string;
   }
 > = {
   english: {
@@ -60,31 +60,40 @@ const AI_COPY: Record<
     clarifyEventQuestion: 'What was your role?',
     clarifyFallbackQuestion: 'Which context best describes this activity?',
     options: ['Participant', 'Organizer or volunteer', 'Both', 'Other'],
-    zone8: 'Assisting, organizing, or sharing skills to benefit others maps to Zones 8 — May I Help You Euphoria.',
-    zone2: 'Work, finances, skill development, and household upkeep correspond to Zones 2 — Green Nests.',
+    zone8:
+      'Assisting, organizing, or sharing skills to benefit others maps to Zones 8 — May I Help You Euphoria.',
+    zone2:
+      'Work, finances, skill development, and household upkeep correspond to Zones 2 — Green Nests.',
     zone3: 'Shared time with friends, family, or a partner maps to Zones 3 — Me & You Rendezvous.',
-    zone1: 'Movement, meals, nourishment, and essential hygiene belong to Zones 1 — Cave, Hunt & Grub.',
-    zone4: 'Independent interests, hobbies, or self-directed reflection fit Zones 4 — All About Me.',
-    fallback: 'This appears to be a self-directed personal activity under Zones 4 — All About Me.',
+    zone1:
+      'Movement, meals, nourishment, and essential hygiene belong to Zones 1 — Cave, Hunt & Grub.',
+    zone4:
+      'Independent interests, hobbies, or self-directed reflection fit Zones 4 — All About Me.',
   },
   french: {
-    sleep: 'Le sommeil relève de Zone 1 — Caverne, Chasse & Repas, suivi exclusivement comme Sommeil.',
-    roleOrganizer: 'L’organisation ou le bénévolat pour autrui correspond à Zone 8 — Euphorie Puis-je Vous Aider.',
+    sleep:
+      'Le sommeil relève de Zone 1 — Caverne, Chasse & Repas, suivi exclusivement comme Sommeil.',
+    roleOrganizer:
+      'L’organisation ou le bénévolat pour autrui correspond à Zone 8 — Euphorie Puis-je Vous Aider.',
     roleParticipant: 'Participer à un événement relève de Zone 3 — Rendez-vous Moi & Toi.',
-    clarifyEventExplain: 'Participer ou organiser un événement couvre des zones distinctes (Zone 3 ou Zone 8).',
+    clarifyEventExplain:
+      'Participer ou organiser un événement couvre des zones distinctes (Zone 3 ou Zone 8).',
     clarifyEventQuestion: 'Quel était votre rôle ?',
     clarifyFallbackQuestion: 'Quel contexte décrit le mieux cette activité ?',
     options: ['Participant', 'Organisateur ou bénévole', 'Les deux', 'Autre'],
-    zone8: 'L’entraide et le partage de compétences relèvent de Zone 8 — Euphorie Puis-je Vous Aider.',
+    zone8:
+      'L’entraide et le partage de compétences relèvent de Zone 8 — Euphorie Puis-je Vous Aider.',
     zone2: 'Le travail, les finances et le foyer correspondent à Zone 2 — Nids Verts.',
     zone3: 'Le temps partagé avec proches ou amis correspond à Zone 3 — Rendez-vous Moi & Toi.',
-    zone1: 'Le mouvement physique, les repas et l’hygiène relèvent de Zone 1 — Caverne, Chasse & Repas.',
-    zone4: 'Les loisirs personnels et la réflexion autonome correspondent à Zone 4 — Tout Pour Moi.',
-    fallback: 'Activité personnelle autonome suggérée sous Zone 4 — Tout Pour Moi.',
+    zone1:
+      'Le mouvement physique, les repas et l’hygiène relèvent de Zone 1 — Caverne, Chasse & Repas.',
+    zone4:
+      'Les loisirs personnels et la réflexion autonome correspondent à Zone 4 — Tout Pour Moi.',
   },
   spanish: {
     sleep: 'Dormir pertenece a Zona 1 — Cueva, Caza y Sustento, y se registra solo como Sueño.',
-    roleOrganizer: 'Organizar o colaborar como voluntario corresponde a Zona 8 — Euforia de ¿Puedo Ayudarte?',
+    roleOrganizer:
+      'Organizar o colaborar como voluntario corresponde a Zona 8 — Euforia de ¿Puedo Ayudarte?',
     roleParticipant: 'Asistir como participante conecta con Zona 3 — Encuentro Tú y Yo.',
     clarifyEventExplain: 'Asistir frente a organizar abarca distintas zonas (Zona 3 vs. Zona 8).',
     clarifyEventQuestion: '¿Cuál fue tu rol?',
@@ -92,10 +101,37 @@ const AI_COPY: Record<
     options: ['Participante', 'Organizador o voluntario', 'Ambos', 'Otro'],
     zone8: 'Ayudar u organizar para otros se asigna a Zona 8 — Euforia de ¿Puedo Ayudarte?',
     zone2: 'El trabajo, las finanzas y el hogar corresponden a Zona 2 — Nidos Verdes.',
-    zone3: 'El tiempo compartido con familia, amigos o pareja corresponde a Zona 3 — Encuentro Tú y Yo.',
-    zone1: 'El movimiento físico, las comidas y el cuidado básico pertenecen a Zona 1 — Cueva, Caza y Sustento.',
+    zone3:
+      'El tiempo compartido con familia, amigos o pareja corresponde a Zona 3 — Encuentro Tú y Yo.',
+    zone1:
+      'El movimiento físico, las comidas y el cuidado básico pertenecen a Zona 1 — Cueva, Caza y Sustento.',
     zone4: 'Los pasatiempos e intereses personales encajan en Zona 4 — Todo Sobre Mí.',
-    fallback: 'Actividad personal autónoma sugerida bajo Zona 4 — Todo Sobre Mí.',
+  },
+};
+
+const activeZones = [1, 2, 3, 4, 8] as const;
+type ActiveZone = (typeof activeZones)[number];
+const zoneLabels: Record<LanguageOption, Record<ActiveZone, string>> = {
+  english: {
+    1: 'Exercise, meals or hygiene',
+    2: 'Work, study or household tasks',
+    3: 'Social time or attending an event',
+    4: 'Personal time or hobbies',
+    8: 'Helping or volunteering',
+  },
+  french: {
+    1: 'Exercice, repas ou hygiène',
+    2: 'Travail, études ou tâches ménagères',
+    3: 'Vie sociale ou participation',
+    4: 'Temps personnel ou loisirs',
+    8: 'Entraide ou bénévolat',
+  },
+  spanish: {
+    1: 'Ejercicio, comidas o higiene',
+    2: 'Trabajo, estudios o tareas domésticas',
+    3: 'Vida social o participación',
+    4: 'Tiempo personal o pasatiempos',
+    8: 'Ayuda o voluntariado',
   },
 };
 
@@ -104,10 +140,13 @@ export function interpretActivityDescription(
   clarificationRole?: string,
   language: LanguageOption = 'english'
 ): AiInterpretationResult {
-  const text = rawDescription.toLowerCase().trim();
+  const clauses = activityClauses(rawDescription);
+  const text = clauses.join(' ');
+  const actions = actionWords(text);
+  const performed = actionWords(clauses.filter((clause) => !isObserver(clause)).join(' '));
   const copy = AI_COPY[language];
 
-  const rangeMatch = text.match(
+  const rangeMatch = rawDescription.match(
     /(?:from|de)\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm|h)?)\s+(?:to|à|a|-)\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm|h)?)/i
   );
   let extractedStartTime: string | undefined;
@@ -124,7 +163,8 @@ export function interpretActivityDescription(
     }
   }
 
-  if (hasKeyword(text, 'sleep|slept|sleeping|nap|napped|dormir|dormi|dormí|sommeil|sieste|sueño|siesta')) {
+  const observer = clauses.some(isObserver);
+  if (hasKeyword(performed, 'sleep|nap')) {
     return {
       suggestedZone: 1,
       explanation: copy.sleep,
@@ -137,41 +177,74 @@ export function interpretActivityDescription(
     };
   }
 
-  if (clarificationRole) {
-    const normalized = clarificationRole.toLowerCase();
-    if (
-      normalized.includes('organizer') ||
-      normalized.includes('organisateur') ||
-      normalized.includes('organizador') ||
-      normalized.includes('volunteer') ||
-      normalized.includes('bénévole') ||
-      normalized.includes('voluntario') ||
-      normalized === 'both' ||
-      normalized === 'les deux' ||
-      normalized === 'ambos'
-    ) {
-      return { suggestedZone: 8, explanation: copy.roleOrganizer, isSleep: false, needsClarification: false, suggestedTimeCategory: 'Work' };
-    }
-    if (normalized.includes('participant') || normalized.includes('participante')) {
-      return { suggestedZone: 3, explanation: copy.roleParticipant, isSleep: false, needsClarification: false, suggestedTimeCategory: 'Play' };
-    }
+  function suggest(zone: ActiveZone, explanation = copy[`zone${zone}`]): AiInterpretationResult {
+    return {
+      suggestedZone: zone,
+      explanation,
+      isSleep: false,
+      needsClarification: false,
+      suggestedTimeCategory: zone === 1 ? 'Rest' : zone === 2 || zone === 8 ? 'Work' : 'Play',
+    };
   }
 
-  const mentionsEvent = hasKeyword(text, 'community event|event|gathering|workshop|événement|rassemblement|atelier|evento|reunión|taller');
-  const explicitVolunteer = hasKeyword(
+  const role = fold(clarificationRole ?? '').trim();
+  const labels = zoneLabels[language];
+  const chosen = activeZones.find((zone) => fold(labels[zone]) === role);
+  if (chosen) return suggest(chosen);
+  if (
+    hasKeyword(
+      role,
+      'organizer|organisateur|organisatrice|organizador[a]?|volunteer|benevole|voluntari[oa]|both|les deux|ambos'
+    )
+  ) {
+    return suggest(8, copy.roleOrganizer);
+  }
+  if (hasKeyword(role, 'participante?|attendee')) return suggest(3, copy.roleParticipant);
+
+  const event = hasKeyword(
     text,
-    'volunteer(?:s|ed|ing)?|helped organize|mentor|bénévole|bénévolat|voluntario|voluntariado'
+    'event|gathering|workshop|evenement|rassemblement|atelier|evento|taller|reunion comunitaria'
   );
-  const explicitParticipant = hasKeyword(text, 'as a participant|just attended|spectator|en tant que participant|como participante');
+  const participant = hasKeyword(
+    text,
+    'as a participant|just attended|only attended|spectator|en tant que participant|participe a|como participante|solo asisti|participe en'
+  );
+  const serviceActions = 'volunteer|mentor|donate|help|assist|tutor';
+  const volunteer = hasKeyword(actions, serviceActions);
+  const organizer = hasKeyword(actions, 'organize|organizer|organisateur|organizador[a]?');
+  const social = hasKeyword(
+    actions,
+    'friend|family|partner|pareja|dinner with|lunch with|coffee with|met|concert|festival|chat|spoke|talked|dine|cena con|repas avec'
+  );
+  const report = hasKeyword(
+    text,
+    'report|research|project|article|rapport|projet|informe|proyecto|essay|study|studied'
+  );
 
-  if (mentionsEvent && !explicitVolunteer && hasKeyword(text, 'organized|organised|organizing|organising|organizer|organisateur|organisé|organizador|organicé')) {
-    return { suggestedZone: 8, explanation: copy.roleOrganizer, isSleep: false, needsClarification: false, suggestedTimeCategory: 'Work' };
+  // A volunteer may be the person being observed or a companion.
+  const companion = hasKeyword(
+    text,
+    '(?:with|met|avec|con) (?:(?:a|the|some|my|un|une|des|los|una) )?(?:volunteers?|benevoles?|voluntari[oa]s?|mentor)'
+  );
+  if (report && (volunteer || observer)) return suggest(2);
+  if (companion && hasKeyword(actions, 'meeting|work|study')) return suggest(2);
+  if (companion && social) return suggest(3);
+  if (participant && !volunteer && !organizer) return suggest(3, copy.roleParticipant);
+  if (observer) {
+    if (
+      hasKeyword(
+        text,
+        'video|film|movie|documentary|online|television|youtube|pelicula|documentaire'
+      )
+    )
+      return suggest(4);
+    if (event || social || participant) return suggest(3, copy.roleParticipant);
   }
-  if (mentionsEvent && explicitParticipant && !explicitVolunteer) {
-    return { suggestedZone: 3, explanation: copy.roleParticipant, isSleep: false, needsClarification: false, suggestedTimeCategory: 'Play' };
+  if (!companion && (hasKeyword(performed, serviceActions) || (!observer && event && organizer))) {
+    return suggest(8, event ? copy.roleOrganizer : copy.zone8);
   }
 
-  if (mentionsEvent && !explicitVolunteer && !explicitParticipant && !clarificationRole) {
+  if (event && !role) {
     return {
       suggestedZone: 3,
       explanation: copy.clarifyEventExplain,
@@ -182,41 +255,39 @@ export function interpretActivityDescription(
     };
   }
 
-  if (explicitVolunteer || hasKeyword(text, 'helped|helping|donated|aidé|ayudé')) {
-    return { suggestedZone: 8, explanation: copy.zone8, isSleep: false, needsClarification: false, suggestedTimeCategory: 'Work' };
-  }
+  if (hasKeyword(text, 'dinner with|lunch with|repas avec|cena con')) return suggest(3);
+  const match = rankZone(text);
+  const observingOthers =
+    observer && (volunteer || hasKeyword(actions, 'sleep|nap|run|cook|teach|organize'));
+  if (!observingOthers && !companion && match?.confident) return suggest(match.zone);
 
-  const zone = classifyZone(text);
-  if (zone !== undefined) {
-    return {
-      suggestedZone: zone,
-      explanation: copy[`zone${zone}`],
-      isSleep: false,
-      needsClarification: false,
-      suggestedTimeCategory: zone === 1 ? 'Rest' : zone === 2 || zone === 8 ? 'Work' : 'Play',
-    };
-  }
+  // Use one unambiguous domain cue when the examples don't cover a phrase.
+  const cues: ActiveZone[] = [];
+  if (
+    hasKeyword(
+      actions,
+      'work|project|meeting|study|bills|finance|projet|reunion|proyecto|report|bug|serveurs?|servers?'
+    )
+  )
+    cues.push(2);
+  if (social) cues.push(3);
+  if (
+    hasKeyword(
+      actions,
+      'walk|run|gym|exercise|breakfast|lunch|dinner|meal|cook|repas|desayuno|almuerzo|cena'
+    )
+  )
+    cues.push(1);
+  if (!observingOthers && !companion && !match && cues.length === 1) return suggest(cues[0]);
 
-  // Keep the previous keyword rules for weak or ambiguous matches.
-  if (hasKeyword(text, 'work|worked|working|project|meeting|study|studied|bills|finance|travail|projet|réunion|étudier|trabajo|proyecto|reunión|estudiar')) {
-    return { suggestedZone: 2, explanation: copy.zone2, isSleep: false, needsClarification: false, suggestedTimeCategory: 'Work' };
-  }
-
-  if (hasKeyword(text, 'friend|friends|family|partner|dinner with|lunch with|ami|amis|famille|amigo|amigos|familia')) {
-    return { suggestedZone: 3, explanation: copy.zone3, isSleep: false, needsClarification: false, suggestedTimeCategory: 'Play' };
-  }
-
-  if (hasKeyword(text, 'walk|walked|run|gym|exercise|breakfast|lunch|dinner|meal|cook|marche|repas|caminar|desayuno|almuerzo|cena')) {
-    return { suggestedZone: 1, explanation: copy.zone1, isSleep: false, needsClarification: false, suggestedTimeCategory: 'Rest' };
-  }
-
+  const tentative = observingOthers || companion ? 4 : (match?.zone ?? cues[0] ?? 4);
+  if (role) return suggest(tentative);
   return {
-    suggestedZone: 4,
-    explanation: text.split(/\s+/).length <= 3 ? copy.fallback : copy.zone4,
+    suggestedZone: tentative,
+    explanation: copy.clarifyFallbackQuestion,
     isSleep: false,
-    needsClarification: text.split(/\s+/).length <= 3,
+    needsClarification: true,
     clarificationQuestion: copy.clarifyFallbackQuestion,
-    clarificationOptions: copy.options,
-    suggestedTimeCategory: 'Play',
+    clarificationOptions: activeZones.map((zone) => labels[zone]),
   };
 }
