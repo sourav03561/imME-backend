@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import argon2 from 'argon2';
-import { eq, and, desc, isNull } from 'drizzle-orm';
+import { z } from 'zod';
+import { eq, and, desc, gt, isNull, sql } from 'drizzle-orm';
 import { FastifyInstance } from 'fastify';
 import {
   EMOTION_KEYS,
@@ -429,6 +430,52 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     }
   );
 
+  const issueSession = (
+    user: Pick<typeof users.$inferSelect, 'id' | 'email' | 'emailVerifiedAt'>,
+    refreshToken: string
+  ) => ({
+    accessToken: app.jwt.sign(
+      { sub: user.id, email: user.email },
+      { expiresIn: '15m', jti: crypto.randomUUID() }
+    ),
+    refreshToken,
+    emailVerified: Boolean(user.emailVerifiedAt),
+  });
+
+  const refreshSchema = z.object({ refreshToken: z.string().regex(/^[a-f0-9]{80}$/) });
+
+  app.post('/auth/refresh', {
+    config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+  }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const parsed = refreshSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Invalid refresh token format.' });
+
+    const session = await db.transaction(async (tx) => {
+      // Rotate in one conditional update. Concurrent uses cannot both succeed.
+      // Preserve the initial 30-day deadline and password-reset revocation.
+      const next = crypto.randomBytes(40).toString('hex');
+      const [token] = await tx.update(refreshTokens)
+        .set({ tokenHash: hashToken(next) })
+        .where(and(
+          eq(refreshTokens.tokenHash, hashToken(parsed.data.refreshToken)),
+          isNull(refreshTokens.revokedAt),
+          gt(refreshTokens.expiresAt, sql`now()`)
+        ))
+        .returning({ userId: refreshTokens.userId });
+      if (!token) return null;
+
+      const [user] = await tx.select({
+        id: users.id, email: users.email, emailVerifiedAt: users.emailVerifiedAt,
+      }).from(users).where(eq(users.id, token.userId));
+      if (!user) throw new Error('Missing refresh session owner');
+      return issueSession(user, next);
+    });
+
+    if (!session) return reply.code(401).send({ error: 'Invalid or expired refresh token.' });
+    return session;
+  });
+
   app.post('/auth/login', async (req, reply) => {
     const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
@@ -443,7 +490,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     const valid = await argon2.verify(user.passwordHash, parsed.data.password);
     if (!valid) return reply.code(401).send({ error: 'Invalid credentials.' });
 
-    const accessToken = app.jwt.sign({ sub: user.id, email: user.email }, { expiresIn: '15m' });
+    reply.header('Cache-Control', 'no-store');
     const rawRefresh = crypto.randomBytes(40).toString('hex');
     await db.insert(refreshTokens).values({
       userId: user.id,
@@ -451,7 +498,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
     });
 
-    return { accessToken, refreshToken: rawRefresh, emailVerified: Boolean(user.emailVerifiedAt) };
+    return issueSession(user, rawRefresh);
   });
 
   app.delete('/account', { preHandler: [app.authenticate] }, async (req, reply) => {
