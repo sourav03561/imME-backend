@@ -66,12 +66,12 @@ test('browser upload stores the avatar before updating its owner and rejects rep
     payload: { kind: 'avatar', contentType: 'image/png' },
   };
   assert.equal((await app.inject(sign)).statusCode, 401);
-  const grant = async () => {
-    const res = await app.inject({ ...sign, headers });
+  const grant = async (kind = 'avatar') => {
+    const res = await app.inject({ ...sign, headers, payload: { ...sign.payload, kind } });
     assert.equal(res.statusCode, 200, res.body);
     const { uploadUrl, objectKey } = res.json();
     assert.equal(new URL(uploadUrl).origin, process.env.RENDER_EXTERNAL_URL);
-    assert.ok(objectKey.startsWith('users/' + owner + '/avatar/'));
+    assert.ok(objectKey.startsWith(`users/${owner}/${kind}/`));
     return { url: new URL(uploadUrl).pathname, objectKey };
   };
   const { url, objectKey } = await grant();
@@ -89,7 +89,9 @@ test('browser upload stores the avatar before updating its owner and rejects rep
   const put = (url, payload = png) =>
     app.inject({ method: 'PUT', url, headers: { 'content-type': 'image/png' }, payload });
   const ok = await put(url);
-  assert.equal(ok.statusCode, 204, ok.body);
+  assert.equal(ok.statusCode, 200, ok.body);
+  assert.match(ok.headers['content-type'], /^application\/json/);
+  assert.deepEqual(ok.json(), { success: true, objectKey });
   assert.deepEqual(writes, [objectKey]);
   assert.equal((await put(url)).statusCode, 403);
   assert.equal((await put((await grant()).url, Buffer.from('invalid'))).statusCode, 415);
@@ -97,6 +99,11 @@ test('browser upload stores the avatar before updating its owner and rejects rep
     app.inject({ url: '/media/presign-view', query: { objectKey: key }, headers });
   assert.equal((await view(objectKey)).statusCode, 200);
   assert.equal((await view('users/other/avatar/a.png')).statusCode, 403);
+  const face = await grant('facebank');
+  const faceResult = await put(face.url);
+  assert.equal(faceResult.statusCode, 200);
+  assert.deepEqual(faceResult.json(), { success: true, objectKey: face.objectKey });
+  assert.deepEqual(writes, [objectKey, face.objectKey]);
   store.mock.mockImplementation(async () => {
     throw new Error('unavailable');
   });

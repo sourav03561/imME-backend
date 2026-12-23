@@ -105,7 +105,7 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
           .returning({ userId: userProfiles.userId });
         if (!profile) return reply.code(404).send({ error: 'Profile not found.' });
       }
-      return reply.code(204).send();
+      return reply.code(200).send({ success: true, objectKey });
     }
   );
 
