@@ -1,3 +1,4 @@
+import { classifyZone } from './zoneTfidf.js';
 import { DZId, LanguageOption } from './types.js';
 
 export interface AiInterpretationResult {
@@ -160,6 +161,13 @@ export function interpretActivityDescription(
   const explicitVolunteer = hasKeyword(text, 'volunteer|volunteering|helped organize|mentor|bénévole|bénévolat|voluntario|voluntariado');
   const explicitParticipant = hasKeyword(text, 'as a participant|just attended|spectator|en tant que participant|como participante');
 
+  if (mentionsEvent && !explicitVolunteer && hasKeyword(text, 'organized|organised|organizing|organising|organizer|organisateur|organisé|organizador|organicé')) {
+    return { suggestedZone: 8, explanation: copy.roleOrganizer, isSleep: false, needsClarification: false, suggestedTimeCategory: 'Work' };
+  }
+  if (mentionsEvent && explicitParticipant && !explicitVolunteer) {
+    return { suggestedZone: 3, explanation: copy.roleParticipant, isSleep: false, needsClarification: false, suggestedTimeCategory: 'Play' };
+  }
+
   if (mentionsEvent && !explicitVolunteer && !explicitParticipant && !clarificationRole) {
     return {
       suggestedZone: 3,
@@ -175,6 +183,18 @@ export function interpretActivityDescription(
     return { suggestedZone: 8, explanation: copy.zone8, isSleep: false, needsClarification: false, suggestedTimeCategory: 'Work' };
   }
 
+  const zone = classifyZone(text);
+  if (zone !== undefined) {
+    return {
+      suggestedZone: zone,
+      explanation: copy[`zone${zone}`],
+      isSleep: false,
+      needsClarification: false,
+      suggestedTimeCategory: zone === 1 ? 'Rest' : zone === 2 || zone === 8 ? 'Work' : 'Play',
+    };
+  }
+
+  // Keep the previous keyword rules for weak or ambiguous matches.
   if (hasKeyword(text, 'work|worked|working|project|meeting|study|studied|bills|finance|travail|projet|réunion|étudier|trabajo|proyecto|reunión|estudiar')) {
     return { suggestedZone: 2, explanation: copy.zone2, isSleep: false, needsClarification: false, suggestedTimeCategory: 'Work' };
   }
